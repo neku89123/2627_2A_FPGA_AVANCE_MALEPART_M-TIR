@@ -42,7 +42,7 @@ Dépôt du module **FPGA avancé** (2ᵉ année, 2026-2027). Il regroupe :
   > ⚠️ Bien sélectionner cette référence et non les variantes **L** ou **S**.
 - **Programmation et débogage :** port **USB Blaster II** (côté alimentation et HDMI), utilisé à la fois pour le `.sof` et pour le debugger du Nios V.
 - **Carte mezzanine TELECRAN :** 10 LEDs, 2 encodeurs rotatifs et accéléromètre **ADXL345**.
-- **Écran magique :** sortie **HDMI** de la DE10-Nano (en salle de TP : adaptateur HDMI → USB et **VLC**, *Média → Ouvrir un périphérique de capture*).
+- **Écran magique :** sortie **HDMI** de la DE10-Nano vers un écran avec un port **HDMI** (en salle de TP : adaptateur HDMI → USB et **VLC**, *Média → Ouvrir un périphérique de capture*).
 
 ---
 
