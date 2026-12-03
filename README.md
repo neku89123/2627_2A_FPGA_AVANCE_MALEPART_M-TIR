@@ -99,15 +99,6 @@ Dépôt du module **FPGA avancé** (2ᵉ année, 2026-2027). Il regroupe :
 
 ### Partie logicielle
 
-Dans **niosv-shell**, depuis `tp_nios_v/soft/` :
-
-```bash
-niosv-bsp -c -t=hal --sopcinfo=../sopc/nios.sopcinfo bsp/settings.bsp
-niosv-app --bsp-dir=bsp --app-dir=app --srcs=app/main.c
-```
-
-Puis :
-
 1. Importer les projets `bsp` et `app` dans **RiscFree** (*File → Import → CMake project*).
 2. Compiler `app`, puis lancer `app.elf` avec le debugger **Ashling RISC-V**.
 3. Lire la console dans un terminal :
@@ -131,6 +122,8 @@ Les deux communiquent par des **PIO** : `pio_0` vers les LEDs et `pio_1` vers l'
 ## 🧩 Étape 1 : système Nios V
 
 ### Composition du système ([`nios.qsys`](tp_nios_v/sopc/nios.qsys))
+
+![Système Nios V dans Platform Designer](Capture/Capture%20d'%C3%A9cran%202026-12-03%20081921.png)
 
 | Composant | Adresse de base | Taille | Rôle |
 |-----------|-----------------|--------|------|
@@ -189,36 +182,15 @@ int main(void){
 - `IOWR_ALTERA_AVALON_PIO_DATA` écrit directement dans le registre de données du PIO : chaque bit pilote une LED.
 - `usleep` s'appuie sur le timer du Nios V.
 
-> ℹ️ Comparé au TP de mineure, aucune ligne de VHDL n'a changé entre le chenillard et le niveau à bulle : seul le programme C est modifié. C'est tout l'intérêt d'un processeur softcore.
-
 ---
 
 ## 🫧 Étape 3 : niveau à bulle
 
-### Principe
+### Objectif
+Le but est d'allumer une LED en fonction de l'inclinaison de la carte, mesurée sur l'axe X : quand on incline la carte, la LED allumée se déplace d'une position à l'autre, comme la bulle d'un niveau.
+L'accéléromètre intégré à la carte mesure l'accélération sur les trois axes X, Y et Z, mais nous n'utilisons ici que l'axe X. Lorsque la carte est à plat, X ≈ 0 : c'est la LED du milieu qui est allumée. À l'inverse, lorsqu'on incline la carte d'un côté ou de l'autre, la LED allumée se décale vers la gauche ou vers la droite. 
 
-```
- ┌─────────┐   I2C    ┌──────────┐  Avalon  ┌──────────┐  pio_0   ┌───────────┐
- │ ADXL345 │◄────────►│  i2c_0   │◄────────►│  Nios V  ├─────────►│ 10 LEDs   │
- │ (x,y,z) │ SCL/SDA  │ (maître) │          │  main.c  │  1 << n  │ ○○○○●○○○○○│
- └─────────┘          └──────────┘          └──────────┘          └───────────┘
-```
-
-L'accéléromètre mesure la projection de la gravité sur ses trois axes. Carte à plat, X ≈ 0 ; carte inclinée, X tend vers ±1 g. Le Nios V convertit X en un numéro de LED : la LED allumée se déplace comme la **bulle** d'un niveau.
-
-### Câblage I2C en drain ouvert
-
-Le contrôleur I2C Avalon ne pilote pas directement les broches : il fournit une entrée (`*_in`) et une commande de sortie (`*_oe`) pour chaque ligne. Une ligne I2C n'est jamais forcée à `1` : on la **tire à `0`** ou on la **laisse flotter** (`'Z'`), la résistance de pull-up la ramenant à `1`.
-
-```
-                         ┌────────────────────┐
-     s_i2c_sda_oe ──────►│ si oe = '1' : '0'  │
-                         │ sinon       : 'Z'  ├────────┬───────► io_i2c_sda ◄──► ADXL345
-                         └────────────────────┘        │              ▲
-     s_i2c_sda_in ◄────────────────────────────────────┘              │
-                                                                  pull-up 3,3 V
-```
-
+### Code de l'I2C
 ```vhdl
 s_i2c_scl_in <= io_i2c_scl;
 io_i2c_scl   <= '0' when s_i2c_scl_oe = '1' else 'Z';
@@ -230,6 +202,7 @@ io_i2c_sda   <= '0' when s_i2c_sda_oe = '1' else 'Z';
 o_i2c_ncs <= '1';
 o_i2c_sdo <= '0';
 ```
+Ce code permet de relier le contrôleur I2C du Nios au broche SCL et SDA de la carte, il permet également de configurer l'ADXL345 en mode I2C.
 
 ### Registres de l'ADXL345 utilisés
 
@@ -243,36 +216,6 @@ En pleine échelle par défaut (±2 g), **1 g ≈ 256**.
 
 ### Programme ([`main.c`](tp_nios_v/soft/app/main.c))
 
-```
-          ┌──────────────────────────────┐
-          │ alt_avalon_i2c_open("i2c_0") │
-          │ adresse esclave = 0x53       │
-          └──────────────┬───────────────┘
-                         ▼
-          ┌──────────────────────────────┐
-          │ lire DEVID → 0xE5 ?          │
-          │ POWER_CTL ← 0x08             │
-          └──────────────┬───────────────┘
-                         ▼
-   ┌────────►┌──────────────────────────────┐
-   │         │ lire 6 octets depuis DATAX0  │
-   │         │ x, y, z sur 16 bits signés   │
-   │         └──────────────┬───────────────┘
-   │                        ▼
-   │         ┌──────────────────────────────┐    oui   ┌──────────────────────────┐
-   │         │ z < -200 ? (carte retournée) ├─────────►│ pio_1 ← 0, 10 ms, ← 1    │
-   │         └──────────────┬───────────────┘          │ → effacement de l'écran  │
-   │                        │ non                      └────────────┬─────────────┘
-   │                        ▼◄──────────────────────────────────────┘
-   │         ┌──────────────────────────────┐
-   │         │ led = (x + 256) × 10 / 512   │
-   │         │ borné entre 0 et 9           │
-   │         │ pio_0 ← 1 << led             │
-   │         └──────────────┬───────────────┘
-   │                        ▼
-   └──────────────── usleep(50 ms)
-```
-
 Lecture des données et reconstruction des valeurs signées :
 
 ```c
@@ -283,6 +226,7 @@ x = (rxbuffer[1] << 8) + rxbuffer[0];
 y = (rxbuffer[3] << 8) + rxbuffer[2];
 z = (rxbuffer[5] << 8) + rxbuffer[4];
 ```
+Ce code lit les mesures de l'accéléromètre. Chaque mesure fait 16 bits, mais l'I2C n'envoie que 8 bits à la fois : la valeur arrive donc en deux morceaux, qu'on recolle pour retrouver la mesure.
 
 Conversion de l'inclinaison en numéro de LED :
 
@@ -293,6 +237,8 @@ if(led > LED_COUNT - 1) led = LED_COUNT - 1;
 
 IOWR_ALTERA_AVALON_PIO_DATA(PIO_0_BASE, 1 << led);
 ```
+Ce code choisit la LED à allumer en fonction de la valeur de X, c'est-à-dire de l'inclinaison de la carte. La valeur de X est convertie en un numéro de LED compris entre 0 et 9.
+
 
 | X mesuré | Inclinaison | LED allumée |
 |----------|-------------|-------------|
@@ -304,27 +250,13 @@ Les valeurs `x`, `y`, `z` et le numéro de LED sont affichés en continu dans `j
 
 ---
 
-## 🎨 Étape 4 : écran magique
+## 🎨 Étape 4 : Véritable écran magique
 
 ### Reprise du projet de mineure
 
-Le projet [Télécran](https://github.com/neku89123/2627_2A_FPGA_MALEPART_M-TIR) est intégré tel quel dans `rtl/telecran/` (encodeurs, mémoire double port, contrôleur HDMI, PLL). Deux modifications ont été apportées à [`telecran.vhd`](tp_nios_v/rtl/telecran/telecran.vhd) :
-
-| Avant (mineure) | Après (FPGA avancé) |
-|-----------------|---------------------|
-| Les 10 LEDs affichent les compteurs des encodeurs | Les LEDs sont libérées : elles sont pilotées par le Nios V (`pio_0`) |
-| L'effacement est lancé par le bouton `RIGHT_PB` | L'effacement est lancé par l'entrée **`i_clear_n`**, reliée au bit 0 de `pio_1` |
+Désormais, on veut réaliser un véritable écran magique, c'est-à-dire que l'écran ne s'efface plus par l'appui sur un bouton, mais lorsque la carte est retournée. Pour cela, on récupère le projet (https://github.com/neku89123/2627_2A_FPGA_MALEPART_M-TIR) et on l'intègre à notre projet :
 
 ### Effacement commandé par le processeur
-
-```
-   Nios V                        top-level                          telecran
- ┌──────────┐  pio_1(0)   ┌──────────────────┐   i_clear_n   ┌─────────────────────────┐
- │ z < -200 ├────────────►│ s_pio_1(0)       ├──────────────►│ balayage d'effacement   │
- │ → 0 10ms │             └──────────────────┘               │ 0x00 écrit sur 345 600  │
- └──────────┘                                                │ adresses de la dpram    │
-                                                             └─────────────────────────┘
-```
 
 Dans `telecran.vhd`, tant que `i_clear_n = '0'`, le compteur d'effacement est maintenu à 0. Dès que le signal repasse à `1`, il parcourt toute la mémoire en écrivant `0x00`, avec priorité sur le dessin :
 
@@ -345,8 +277,7 @@ begin
     end if;
 end process;
 ```
-
-Côté logiciel, une **impulsion de 10 ms** à `0` suffit à déclencher le balayage :
+Dans le main.c, une impulsion de 10 ms à `0` permet de déclencher l'effacement car i_clear_n est relié au bit 0 du pio_1, c'est-à-dire aux écritures sur PIO_1_BASE en C:
 
 ```c
 if(z < -200){                                     // carte retournée
@@ -356,9 +287,7 @@ if(z < -200){                                     // carte retournée
 }
 ```
 
-> ℹ️ Le balayage dure 345 600 cycles à 50 MHz, soit environ **7 ms**. L'impulsion de 10 ms couvre donc largement un effacement complet.
-
-Le seuil `z < -200` (≈ −0,8 g) correspond à une carte **face vers le bas** : carte à plat, `z` vaut environ +256.
+La valeur `z < -200` est la valeur que l'accéléromètre doit avoir lorsque la carte est retourné.
 
 ---
 
